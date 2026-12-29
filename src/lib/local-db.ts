@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
 import { EventEmitter } from 'events';
@@ -20,13 +21,16 @@ interface LocalDatabase {
   transactions: TransaksiStok[];
 }
 
-const DATA_DIR = path.join(process.cwd(), '.local-data');
+const DATA_DIR = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'smart-warehouse-barcode')
+  : path.join(process.cwd(), '.local-data');
 const DB_FILE = path.join(DATA_DIR, 'warehouse.json');
 
-// Global EventEmitter untuk SSE Realtime
+// Global EventEmitter untuk SSE Realtime & in-memory cache
 const globalForRealtime = globalThis as unknown as {
   __swbRealtimeBus?: EventEmitter;
   __swbLock?: Promise<void>;
+  __swbMemoryDb?: LocalDatabase;
 };
 
 export const realtimeBus =
@@ -655,25 +659,42 @@ function buildDemoSeed(): LocalDatabase {
 }
 
 function readDbSync(): LocalDatabase {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (globalForRealtime.__swbMemoryDb) {
+    return globalForRealtime.__swbMemoryDb;
   }
-  if (!fs.existsSync(DB_FILE)) {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (!fs.existsSync(DB_FILE)) {
+      const seed = buildDemoSeed();
+      fs.writeFileSync(DB_FILE, JSON.stringify(seed, null, 2), 'utf-8');
+      globalForRealtime.__swbMemoryDb = seed;
+      return seed;
+    }
+    const raw = fs.readFileSync(DB_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as LocalDatabase;
+    globalForRealtime.__swbMemoryDb = parsed;
+    return parsed;
+  } catch {
     const seed = buildDemoSeed();
-    fs.writeFileSync(DB_FILE, JSON.stringify(seed, null, 2), 'utf-8');
+    globalForRealtime.__swbMemoryDb = seed;
     return seed;
   }
-  const raw = fs.readFileSync(DB_FILE, 'utf-8');
-  return JSON.parse(raw) as LocalDatabase;
 }
 
 function writeDbSync(db: LocalDatabase) {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  globalForRealtime.__swbMemoryDb = db;
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmpFile = `${DB_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), 'utf-8');
+    fs.renameSync(tmpFile, DB_FILE);
+  } catch {
+    // Tetap tersimpan di memory jika filesystem read-only
   }
-  const tmpFile = `${DB_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), 'utf-8');
-  fs.renameSync(tmpFile, DB_FILE);
 }
 
 function sanitizeUser(u: LocalUserRecord): UserProfile {
